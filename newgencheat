@@ -4,24 +4,31 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
-local BIND_NAME = "TempCameraAimLock"
+local BIND_PRE = "TempCameraAimLock_Pre"
+local BIND_POST = "TempCameraAimLock_Post"
 
--- Cleanup previous instance if re-executed
 if _G.__TempCamAimCleanup then
 	pcall(_G.__TempCamAimCleanup)
 end
 
 local CONFIG = {
-	TriggerKey = Enum.KeyCode.z,
-	LockDuration = 0.3, -- lock time in seconds
+	TriggerKeys = { Enum.KeyCode.Z }, -- add macro output keys here if your OS macro blocks G
+	LockDuration = 0.2, -- lock time in seconds
 	TargetPart = "Head", -- "Head", "HumanoidRootPart", "Torso", etc.
 	TeamCheck = false, -- set true to ignore teammates
 	MaxFOV = math.huge, -- max pixel distance from cursor (math.huge = unlimited)
-	Smoothness = 0.9, -- 1 = instant lock, 0.1 - 0.9 = smooth lock
+	Smoothness = 1, -- 1 = instant lock, 0.1 - 0.9 = smooth lock
+	Debug = false, -- set true to check key detection in F9 console
 }
+
+local triggerSet = {}
+for _, key in ipairs(CONFIG.TriggerKeys) do
+	triggerSet[key] = true
+end
 
 local lockedPlayer = nil
 local lockEndTime = 0
+local wasKeyDown = {}
 
 local function GetTargetPart(player)
 	if not player or player == LocalPlayer or player.Parent ~= Players then return nil end
@@ -29,8 +36,8 @@ local function GetTargetPart(player)
 		return nil
 	end
 
-	local char = player.Character
-	if not char or not char.Parent then return nil end
+	local char = player.Character or Workspace:FindFirstChild(player.Name)
+	if not char or not char:IsA("Model") or not char.Parent then return nil end
 
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum and hum.Health <= 0 then return nil end
@@ -60,8 +67,8 @@ local function FindClosestPlayerToMouse()
 	for _, player in ipairs(Players:GetPlayers()) do
 		local part = GetTargetPart(player)
 		if part then
-			local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
-			if onScreen and screenPos.Z > 0 then
+			local screenPos = cam:WorldToViewportPoint(part.Position)
+			if screenPos.Z > 0 then
 				local dist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
 				if dist < shortestDist then
 					shortestDist = dist
@@ -74,18 +81,19 @@ local function FindClosestPlayerToMouse()
 	return closestPlayer
 end
 
-local inputConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.KeyCode == CONFIG.TriggerKey then
-		local target = FindClosestPlayerToMouse()
-		if target then
-			lockedPlayer = target
-			lockEndTime = os.clock() + CONFIG.LockDuration
-		end
+local function TriggerLock(source)
+	if UserInputService:GetFocusedTextBox() then return end
+	local target = FindClosestPlayerToMouse()
+	if CONFIG.Debug then
+		print(("[CamLock] Triggered via %s | Target: %s"):format(source, target and target.Name or "None"))
 	end
-end)
+	if target then
+		lockedPlayer = target
+		lockEndTime = os.clock() + CONFIG.LockDuration
+	end
+end
 
-RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 5, function()
+local function ApplyCameraLock(allowLerp)
 	if not lockedPlayer then return end
 	if os.clock() >= lockEndTime then
 		lockedPlayer = nil
@@ -100,15 +108,48 @@ RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 5, fun
 	end
 
 	local targetCF = CFrame.lookAt(cam.CFrame.Position, part.Position)
-	if CONFIG.Smoothness >= 1 then
-		cam.CFrame = targetCF
+	if CONFIG.Smoothness >= 1 or not allowLerp then
+		if CONFIG.Smoothness >= 1 then
+			cam.CFrame = targetCF
+		end
 	else
 		cam.CFrame = cam.CFrame:Lerp(targetCF, math.clamp(CONFIG.Smoothness, 0.01, 1))
 	end
+end
+
+local inputConn = UserInputService.InputBegan:Connect(function(input)
+	if triggerSet[input.KeyCode] then
+		wasKeyDown[input.KeyCode] = true
+		TriggerLock("InputBegan")
+	end
+end)
+
+-- Pre-character pass so ShiftLock/FirstPerson follows the locked camera
+RunService:BindToRenderStep(BIND_PRE, Enum.RenderPriority.Camera.Value + 1, function()
+	ApplyCameraLock(true)
+end)
+
+-- Post-everything pass so game scripts/macro mouse input cannot override the lock
+RunService:BindToRenderStep(BIND_POST, Enum.RenderPriority.Last.Value + 50, function()
+	ApplyCameraLock(false)
+end)
+
+local renderConn = RunService.RenderStepped:Connect(function()
+	-- Fallback edge-detection in case a macro key state skips InputBegan
+	for _, key in ipairs(CONFIG.TriggerKeys) do
+		local down = UserInputService:IsKeyDown(key)
+		if down and not wasKeyDown[key] then
+			TriggerLock("IsKeyDown")
+		end
+		wasKeyDown[key] = down
+	end
+	ApplyCameraLock(false)
 end)
 
 _G.__TempCamAimCleanup = function()
 	lockedPlayer = nil
 	if inputConn then inputConn:Disconnect() end
-	pcall(RunService.UnbindFromRenderStep, RunService, BIND_NAME)
+	if renderConn then renderConn:Disconnect() end
+	pcall(RunService.UnbindFromRenderStep, RunService, BIND_PRE)
+	pcall(RunService.UnbindFromRenderStep, RunService, BIND_POST)
 end

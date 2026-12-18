@@ -12,11 +12,12 @@ if _G.__TempCamAimCleanup then
 end
 
 local CONFIG = {
-	TriggerKeys = { Enum.KeyCode.Z }, -- add macro output keys here if your OS macro blocks G
-	LockDuration = 0.2, -- lock time in seconds
+	TriggerKeys = { Enum.KeyCode.Z }, -- add macro output keys here if needed
+	LockDuration = 0.1, -- lock time in seconds
 	TargetPart = "Head", -- "Head", "HumanoidRootPart", "Torso", etc.
 	TeamCheck = false, -- set true to ignore teammates
-	MaxFOV = math.huge, -- max pixel distance from cursor (math.huge = unlimited)
+	MaxFOV = 120, -- ~3cm radius around cursor (in pixels at ~96 DPI)
+	ShowFOV = true, -- draws a subtle circle around cursor showing the lock radius
 	Smoothness = 1, -- 1 = instant lock, 0.1 - 0.9 = smooth lock
 	Debug = false, -- set true to check key detection in F9 console
 }
@@ -24,6 +25,34 @@ local CONFIG = {
 local triggerSet = {}
 for _, key in ipairs(CONFIG.TriggerKeys) do
 	triggerSet[key] = true
+end
+
+-- Optional FOV circle centered on the mouse cursor
+local fovGui, fovCircle, fovStroke
+if CONFIG.ShowFOV then
+	local parentGui = (type(gethui) == "function" and pcall(gethui) and gethui()) or LocalPlayer:WaitForChild("PlayerGui")
+	local oldHud = parentGui:FindFirstChild("TempCamFOV")
+	if oldHud then oldHud:Destroy() end
+
+	fovGui = Instance.new("ScreenGui")
+	fovGui.Name = "TempCamFOV"
+	fovGui.IgnoreGuiInset = true -- aligns directly with GetMouseLocation / WorldToViewportPoint
+	fovGui.ResetOnSpawn = false
+	fovGui.DisplayOrder = 100
+	fovGui.Parent = parentGui
+
+	fovCircle = Instance.new("Frame")
+	fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCircle.Size = UDim2.fromOffset(CONFIG.MaxFOV * 2, CONFIG.MaxFOV * 2)
+	fovCircle.BackgroundTransparency = 1
+	fovCircle.Parent = fovGui
+
+	Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
+	fovStroke = Instance.new("UIStroke")
+	fovStroke.Color = Color3.fromRGB(255, 255, 255)
+	fovStroke.Transparency = 0.55
+	fovStroke.Thickness = 1
+	fovStroke.Parent = fovCircle
 end
 
 local lockedPlayer = nil
@@ -70,7 +99,7 @@ local function FindClosestPlayerToMouse()
 			local screenPos = cam:WorldToViewportPoint(part.Position)
 			if screenPos.Z > 0 then
 				local dist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
-				if dist < shortestDist then
+				if dist <= shortestDist then
 					shortestDist = dist
 					closestPlayer = player
 				end
@@ -108,11 +137,9 @@ local function ApplyCameraLock(allowLerp)
 	end
 
 	local targetCF = CFrame.lookAt(cam.CFrame.Position, part.Position)
-	if CONFIG.Smoothness >= 1 or not allowLerp then
-		if CONFIG.Smoothness >= 1 then
-			cam.CFrame = targetCF
-		end
-	else
+	if CONFIG.Smoothness >= 1 then
+		cam.CFrame = targetCF
+	elseif allowLerp then
 		cam.CFrame = cam.CFrame:Lerp(targetCF, math.clamp(CONFIG.Smoothness, 0.01, 1))
 	end
 end
@@ -135,7 +162,6 @@ RunService:BindToRenderStep(BIND_POST, Enum.RenderPriority.Last.Value + 50, func
 end)
 
 local renderConn = RunService.RenderStepped:Connect(function()
-	-- Fallback edge-detection in case a macro key state skips InputBegan
 	for _, key in ipairs(CONFIG.TriggerKeys) do
 		local down = UserInputService:IsKeyDown(key)
 		if down and not wasKeyDown[key] then
@@ -143,6 +169,13 @@ local renderConn = RunService.RenderStepped:Connect(function()
 		end
 		wasKeyDown[key] = down
 	end
+
+	if fovCircle then
+		local mousePos = UserInputService:GetMouseLocation()
+		fovCircle.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
+		fovStroke.Color = lockedPlayer and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(255, 255, 255)
+	end
+
 	ApplyCameraLock(false)
 end)
 
@@ -150,6 +183,7 @@ _G.__TempCamAimCleanup = function()
 	lockedPlayer = nil
 	if inputConn then inputConn:Disconnect() end
 	if renderConn then renderConn:Disconnect() end
+	if fovGui then fovGui:Destroy() end
 	pcall(RunService.UnbindFromRenderStep, RunService, BIND_PRE)
 	pcall(RunService.UnbindFromRenderStep, RunService, BIND_POST)
 end
